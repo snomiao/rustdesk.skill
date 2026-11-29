@@ -23,6 +23,10 @@
     "automation"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/snomiao/rustdesk.skill.git"
+  },
   "engines": {
     "bun": ">=1.0.0"
   },
