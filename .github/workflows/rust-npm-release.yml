@@ -10,7 +10,20 @@
 # talk to stand-ins for playwright-cli, python3, xclip and pbcopy
 # (rs/parity/shim.mjs).
 #
-# It does not publish.
+# A pull request, and a run started by hand with `publish` off, stop there:
+# nothing is published and nothing is tagged. Only a run started by hand
+# (Actions → rust-npm-release → Run workflow) with a `version` and `publish`
+# on publishes, and only after the parity proof and the install test on every
+# platform have passed: the six platform builds as
+# rustdesk-skill@<version>-<platform> first, then rustdesk-skill@<version>
+# itself. `verify` then installs that from npm on every platform and runs it
+# again.
+#
+# Publishing without a token (npm trusted publishing) needs a one-time setup
+# on npmjs.com: package → Settings → Trusted Publisher → GitHub Actions,
+# snomiao/rustdesk.skill, workflow rust-npm-release.yml. npm offers it only
+# for a package that already exists, so the first version is published with a
+# token or by hand.
 #
 # The pipeline lives in https://github.com/snomiao/rustify.
 
@@ -37,9 +50,19 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to build, without a leading v (default: the version in rs/Cargo.toml)"
+        description: "Version to build, without a leading v. Needed to publish; without it the build takes the version in rs/Cargo.toml."
         required: false
         type: string
+      npm_tag:
+        description: "npm dist-tag (latest, beta, ...)"
+        required: false
+        default: latest
+        type: string
+      publish:
+        description: "Publish to npm. Off = build, prove, pack and install-test only."
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   build:
@@ -48,6 +71,7 @@ jobs:
       manifest: rs/Cargo.toml
       bins: rustdesk-skill
       version: ${{ inputs.version }}
+      npm-tag: ${{ inputs.npm_tag || 'latest' }}
       # Both commands are the same binary; --help is yargs's, so it goes to
       # bin/rustdesk-skill.ts. (--version is no use as the check: installed
       # with bun, yargs cannot find the package and prints "unknown".)
@@ -74,6 +98,47 @@ jobs:
       # Shift, and `connect` with no password known are answered by the
       # binary on Linux and macOS before anything would start a browser, and
       # handed back on Windows.
+      smoke-extra: |
+        [handback] rds --help => Recent remote IDs
+        [handback] rds connect --help => --remember-password
+        [1] [handback] rds => Not enough non-option arguments
+        [1] [handback] rds no-such-command => Unknown argument: no-such-command
+        [native:linux,darwin] [handback:win32] rds list => []
+        [1] [native:linux,darwin] [handback:win32] rds key hyper+x => unknown modifier: hyper
+        [4] [native:linux,darwin] [handback:win32] rds type Secret@1 => shift-requiring chars [S@]
+        [3] [native:linux,darwin] [handback:win32] rustdesk-skill connect 123456789 => no password for id 123456789
+
+  # Only in a run started by hand with `publish` on, and only once the whole
+  # build (every platform's binary, the parity proof, the pack and the install
+  # test everywhere) has passed. It publishes the packages the build packed in
+  # this run: the platform builds first, rustdesk-skill last.
+  publish:
+    needs: build
+    if: inputs.publish == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing and provenance, no stored token
+    steps:
+      # Without the input the build took the version in rs/Cargo.toml
+      # (0.0.0), and an npm version cannot be published twice.
+      - name: Check that a version was given
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [ -z "$VERSION" ]; then echo "::error::publishing needs the version input"; exit 1; fi
+          echo "Publishing rustdesk-skill $VERSION"
+      - uses: snomiao/rustify/actions/publish@releases/v1
+
+  # The install test again, against npm itself. Keep these lines the same as
+  # the build's.
+  verify:
+    needs: [build, publish]
+    uses: snomiao/rustify/.github/workflows/rust-npm-verify.yml@releases/v1
+    with:
+      smoke: rustdesk-skill --help
+      smoke-expect: Recent remote IDs
       smoke-extra: |
         [handback] rds --help => Recent remote IDs
         [handback] rds connect --help => --remember-password
